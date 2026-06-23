@@ -34,8 +34,8 @@ HIGH **H-1** (fail-soft on malformed/ragged frames) and MEDIUM **M-1/M-2** (cell
 [OK] ruff check
 [OK] ruff format
 [OK] mypy --strict
-[OK] pytest: 229 passed | Total coverage: 97.01%
-[OK] offline_runner: [PASS] Synthesist (6) >= Random (3) + 1 on levels
+[OK] pytest: 265 passed | Total coverage: 96.79%
+[OK] offline_runner: [PASS] Synthesist (8) >= Random (5) + 1 on levels
                      [PASS] Synthesist <= Random on mean actions to first WIN
 ```
 ```
@@ -61,11 +61,34 @@ Reproduce: `cd arc-agi-3-agent && source .venv/bin/activate && ruff check . && r
 - **CI** — `.github/workflows/ci.yml`: ruff + mypy --strict + pytest (cov ≥ 80) + offline_runner, Python 3.12 & 3.13.
 - **Docs** — `README.md`, `ARCHITECTURE.md`, `REQUIREMENTS.md`, `SECURITY.md`, `DEPLOYMENT.md`, `ASSUMPTIONS.md`, `THIRDPARTY.md`, two ADRs, `docs/RUNBOOK.md`, and the `kaggle/` datasets manifest + pinned offline requirements.
 
+## 3b. Post-SOLID enhancement — Phase 2 + Phase 3 (verified)
+
+A follow-up build pass added two capabilities on top of the SOLID baseline, each verified
+(265 tests / 96.79% coverage; ruff + mypy --strict clean; SC-4 gate still PASS):
+
+- **Phase 2 — frontier-directed planner (now load-bearing, causally proven).** When local
+  probing is exhausted, the brain navigates known graph edges (`TransitionGraph.bfs_path_to`)
+  toward the best heuristic frontier instead of dropping to greedy curiosity. A
+  `DecoySignalEnvironment` lures curiosity into a trap via a decoy goal-signal; the planner is
+  *required* to recover. **Causal proof** (`tests/test_frontier_planner.py::TestFrontierPlannerCausal`):
+  planner-ON wins (48 actions); planner stubbed to `None` **fails the level** (142 actions, gives
+  up). The test fails if the planner is removed — i.e. the improvement is real, not asserted.
+- **Phase 3 — local-model advisor wiring (flag-gated, default OFF, proven safe).** The brain
+  consults `LocalAdvisor.propose()` only when `Config.advisor_enabled` is True, behind a
+  try/except + availability guard (an advisor can never crash the brain or emit an unavailable
+  action). Default OFF → **zero behavior change** (regression-proven by the unchanged 229-test
+  baseline + a `FakeAdvisor` test-double covering valid/None/unavailable/raising cases). The
+  submission path stays model-free; no model is loaded.
+
 ## 4. Deferred (future work)
 
-- **Phase 3 — GPU local-model advisor:** interface exists (`advisor/local_vlm.py`); wiring a sparing, flag-gated open-weight model (RTX 6000) is post-Milestone-1 work, contingent on profiling headroom in the 9h budget.
-- **Phase 2 depth:** richer goal heuristics / LRTA*-style replanning beyond the current BFS-over-known-graph.
-- **Notebook DRY-RUN suite:** the notebook smoke test still uses the older `navigate` game rather than the `pinpoint`/`combo` discriminators (the authoritative harness uses the full suite). Cosmetic; documented in `docs/RUNBOOK.md`.
+- **Phase 3 — real model on the RTX 6000:** the advisor *seam* is wired and proven safe; loading
+  an actual quantized open-weight model is deferred to the GPU run (no GPU here), contingent on
+  profiling headroom in the 9h budget. Weights must be Apache/MIT for the OSS rule.
+- **Phase 2 depth:** richer goal heuristics / LRTA*-style replanning beyond BFS-over-known-graph.
+- **Notebook DRY-RUN suite:** the notebook smoke test still uses the older `navigate` game rather
+  than the `pinpoint`/`combo`/`multiroom`/`decoy` discriminators (the authoritative harness uses
+  the full suite). Cosmetic; documented in `docs/RUNBOOK.md`.
 
 ## 5. Scope honesty (no overclaim)
 
