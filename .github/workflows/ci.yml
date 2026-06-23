@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  test:
+    name: "Python ${{ matrix.python-version }}"
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy
+          # Install arcengine (competition runtime types) + dev tooling
+          pip install "arc-agi>=0.9.6" "arcengine>=0.9.3" || true
+          pip install -e ".[dev,framework]"
+          # Ensure pytest-cov is present (listed in dev extras; explicit for clarity)
+          pip install pytest-cov pip-audit
+
+      - name: Lint — ruff check
+        run: ruff check .
+
+      - name: Format — ruff format --check
+        run: ruff format --check .
+
+      - name: Type check — mypy --strict synthesist/
+        run: |
+          pip install mypy
+          mypy --strict synthesist/
+
+      - name: Tests + coverage gate (>=80%)
+        run: pytest --cov=synthesist --cov-report=term-missing --cov-fail-under=80
+
+      - name: Offline runner (no-network proof)
+        run: python -m harness.offline_runner
+
+      - name: Security scan — pip-audit
+        run: pip-audit --skip-editable

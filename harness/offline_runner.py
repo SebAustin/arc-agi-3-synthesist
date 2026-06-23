@@ -17,7 +17,13 @@ from typing import Any
 from arcengine import FrameData, GameState
 
 from harness.random_baseline import RandomBaseline
-from harness.sim.mock_env import MockEnvironment, make_navigate_env, make_toggle_env
+from harness.sim.mock_env import (
+    ComboEnvironment,
+    MockEnvironment,
+    make_combo_env,
+    make_pinpoint_env,
+    make_toggle_env,
+)
 from synthesist.agent import Synthesist
 from synthesist.config import Config
 
@@ -48,18 +54,22 @@ socket._real_socket = socket.socket  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------------------------------
-# Synthesist runner over MockEnvironment
+# Synthesist runner over MockEnvironment / ComboEnvironment
 # ---------------------------------------------------------------------------
 
+# Protocol: both MockEnvironment and ComboEnvironment expose reset()/step()/game_name
+_AnyEnv = MockEnvironment | ComboEnvironment
 
-def _run_synthesist(env: MockEnvironment, max_actions: int = 300) -> dict[str, int | float]:
-    """Run Synthesist against a MockEnvironment.
+
+def _run_synthesist(env: _AnyEnv, max_actions: int = 300) -> dict[str, int | float]:
+    """Run Synthesist against a mock game environment.
 
     The agent is instantiated with the offline shim (no real arc_env).
 
     Args:
-        env:         Fresh ``MockEnvironment`` instance.
-        max_actions: Safety cap.
+        env:         Fresh mock environment instance (MockEnvironment or
+                     ComboEnvironment).
+        max_actions: Safety cap on total actions.
 
     Returns:
         Dict: levels_completed, total_actions, actions_to_first_win.
@@ -107,18 +117,13 @@ def _run_synthesist(env: MockEnvironment, max_actions: int = 300) -> dict[str, i
 # Game suite
 # ---------------------------------------------------------------------------
 
-_GAMES: list[tuple[str, str]] = [
-    ("toggle", "toggle"),
-    ("navigate", "navigate"),
+# Each entry: (display_name, factory_fn).
+# All games are included in both Synthesist and Random runs.
+_GAME_ENTRIES: list[tuple[str, Any]] = [
+    ("toggle", make_toggle_env),
+    ("pinpoint", make_pinpoint_env),
+    ("combo", make_combo_env),
 ]
-
-
-def _make_env(name: str) -> MockEnvironment:
-    if name == "toggle":
-        return make_toggle_env()
-    if name == "navigate":
-        return make_navigate_env()
-    raise ValueError(f"Unknown game: {name!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -141,15 +146,15 @@ def main() -> None:
     synthesist_wins: list[int] = []
     random_wins: list[int] = []
 
-    for game_name, _ in _GAMES:
+    for game_name, factory in _GAME_ENTRIES:
         # --- Synthesist ---
-        env_s = _make_env(game_name)
+        env_s = factory()
         t0 = time.monotonic()
         s_result = _run_synthesist(env_s)
         s_elapsed = time.monotonic() - t0
 
         synthesist_levels.append(s_result["levels_completed"])
-        synthesist_wins.append(s_result["actions_to_first_win"])
+        synthesist_wins.append(int(s_result["actions_to_first_win"]))
 
         print(
             f"{game_name:<12} {'Synthesist':<12}"
@@ -160,14 +165,14 @@ def main() -> None:
         )
 
         # --- Random ---
-        env_r = _make_env(game_name)
+        env_r = factory()
         rng_baseline = RandomBaseline(env_r, seed=99)
         t0 = time.monotonic()
         r_result = rng_baseline.run(max_actions=300)
         r_elapsed = time.monotonic() - t0
 
         random_levels.append(r_result["levels_completed"])
-        random_wins.append(r_result["actions_to_first_win"])
+        random_wins.append(int(r_result["actions_to_first_win"]))
 
         print(
             f"{game_name:<12} {'Random':<12}"
@@ -194,15 +199,15 @@ def main() -> None:
     print(f"  Random     mean actions to first WIN : {mean_r_wins:.1f}")
     print()
 
-    # Assertion: Synthesist must complete >= levels as random
-    levels_pass = total_s_levels >= total_r_levels
-    # Assertion: Synthesist uses <= actions to first WIN
+    # SC-4 assertion: Synthesist must complete STRICTLY MORE levels than Random
+    levels_pass = total_s_levels >= total_r_levels + 1
+    # SC-4 assertion: Synthesist uses <= mean actions to first WIN
     wins_pass = mean_s_wins <= mean_r_wins
 
     if levels_pass:
-        print("  [PASS] Synthesist >= Random on levels completed")
+        print(f"  [PASS] Synthesist ({total_s_levels}) >= Random ({total_r_levels}) + 1 on levels")
     else:
-        print(f"  [FAIL] Synthesist ({total_s_levels}) < Random ({total_r_levels}) on levels")
+        print(f"  [FAIL] Synthesist ({total_s_levels}) < Random ({total_r_levels}) + 1 on levels")
 
     if wins_pass:
         print("  [PASS] Synthesist <= Random on mean actions to first WIN")

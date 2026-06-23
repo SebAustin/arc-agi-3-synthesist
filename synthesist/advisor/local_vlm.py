@@ -1,13 +1,17 @@
-"""Local-model advisor stub — Phase-3 placeholder.
+"""Local-model advisor stub — Phase-3 placeholder (NOT wired in yet).
 
-The advisor interface exists so the brain can call it unconditionally; the
-default implementation always returns None (no suggestion), making the
-advisor a transparent no-op when disabled.
+This is the *interface only* for a future GPU local-model advisor. The current
+model-free brain does NOT consult it (per non-goal NG-04); it exists so a later
+phase can add a sparing advisor behind ``Config.advisor_enabled`` without
+reshaping the brain.
 
 To activate in a future phase:
     1. Set ``Config.advisor_enabled = True``.
-    2. Subclass ``LocalAdvisor`` and override ``propose``.
-    3. Load model weights in ``__init__`` (lazy, first call only).
+    2. Wire a call into ``SynthesistBrain.decide`` (e.g. between Phase B and
+       planning), guarded by the flag, with a hard latency cap and a
+       programmatic fallback.
+    3. Subclass ``LocalAdvisor``, override ``propose``, and load weights lazily
+       in ``__init__`` (Apache/MIT-licensed weights only, per the OSS rule).
 
 No network calls, no model loading, no side effects in this file.
 """
@@ -21,11 +25,10 @@ from synthesist.observation import Observation
 class LocalAdvisor:
     """Interface-only stub for a local vision-language model advisor.
 
-    The advisor is consulted after Phase B and before planning; when it
-    returns a non-None ``Action`` the brain uses that suggestion directly.
-
-    Phase-3 note: this class is intentionally a no-op.  Activating it
-    requires implementing ``propose`` with a real local model.
+    Phase-3 note: this class is intentionally a no-op and is NOT referenced by
+    the brain in this build. When activated it is intended to be consulted
+    sparingly (e.g. between Phase B and planning) and only when
+    ``Config.advisor_enabled`` is True; until then ``propose`` always defers.
     """
 
     def propose(self, observation: Observation) -> Action | None:

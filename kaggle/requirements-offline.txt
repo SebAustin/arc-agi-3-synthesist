@@ -1,0 +1,10 @@
+# Offline wheel requirements for the ARC Prize 2026 Kaggle submission.
+# These exact versions must be present in the wheels dataset attached to the notebook.
+# Install command (inside notebook Cell 1):
+#   pip install --no-index --find-links=/kaggle/input/arc-agi-3-wheels arcengine arc-agi numpy
+#
+# Pinned versions verified against the local dev venv (2026-06-23).
+
+arcengine==0.9.3
+arc-agi==0.9.9
+numpy==2.5.0

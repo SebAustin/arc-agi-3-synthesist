@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Env / secrets
+.env
+.env.local
+
+# Recordings / run artifacts
+recordings/
+*.recording.jsonl
+runs/
+*.log
+
+# Vendored framework (cloned, not committed — pinned via THIRDPARTY.md)
+third_party/ARC-AGI-3-Agents/
+
+# Local tooling
+.claude/
+.vscode/
+.idea/
+.DS_Store
+
+# Notebook checkpoints
+.ipynb_checkpoints/

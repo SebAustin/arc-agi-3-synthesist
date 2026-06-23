@@ -72,6 +72,10 @@ class SynthesistBrain:
         self._last_action: Action | None = None
         self._current_level: int = 0
 
+        # Consecutive no-progress attempts (level-budget exhaustions / GAME_OVERs
+        # with no level-up). Drives should_give_up(); reset to 0 on any level-up.
+        self._failed_attempts: int = 0
+
         # Phase-A: actions tried in the current state-context (state-hash-keyed)
         self._tried_in_context: dict[str, _TriedSet] = {}
 
@@ -108,6 +112,8 @@ class SynthesistBrain:
 
         # ── Step 1: terminal / restart states ──────────────────────────
         if obs.state in ("NOT_PLAYED", "GAME_OVER"):
+            if obs.state == "GAME_OVER":
+                self._failed_attempts += 1
             logger.debug("State=%s → RESET", obs.state)
             self._on_reset(obs)
             return reset()
@@ -123,7 +129,10 @@ class SynthesistBrain:
             return action
 
         if self._budget.level_exhausted():
-            logger.info("Level budget exhausted → RESET")
+            self._failed_attempts += 1
+            logger.info(
+                "Level budget exhausted → RESET (failed_attempts=%d)", self._failed_attempts
+            )
             action = reset()
             self._on_reset(obs)
             return action
@@ -202,6 +211,23 @@ class SynthesistBrain:
         self._record(obs, reset())
         return reset()
 
+    def should_give_up(self) -> bool:
+        """Whether to abandon this game to conserve the shared global budget.
+
+        Consumed by ``Synthesist.is_done`` so the framework loop exits and the
+        game's thread ends, freeing wall-clock for games still winnable. Triggers
+        when the global deadline is near, or after ``max_failed_attempts``
+        consecutive no-progress attempts (level-budget exhaustions / GAME_OVERs).
+        Never fires while the agent is making progress (the counter resets on
+        every level-up).
+
+        Returns:
+            True if the agent should stop playing this game.
+        """
+        if self._budget.near_deadline():
+            return True
+        return self._failed_attempts >= self._cfg.max_failed_attempts
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -260,6 +286,7 @@ class SynthesistBrain:
 
         # Level-up / WIN handling
         if effect in ("LEVEL_UP", "WIN"):
+            self._failed_attempts = 0  # progress made — reset the give-up counter
             self._solution_cache.commit_level(self._current_level)
             if effect == "LEVEL_UP":
                 self._current_level = obs.levels_completed

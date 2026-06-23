@@ -1,8 +1,8 @@
 """Random policy baseline for offline harness comparison.
 
 Mirrors the Random agent from ``agents/templates/random_agent.py`` but
-operates directly on a ``MockEnvironment`` without requiring the live
-Swarm infrastructure.
+operates directly on a ``MockEnvironment`` or ``ComboEnvironment`` without
+requiring the live Swarm infrastructure.
 """
 
 from __future__ import annotations
@@ -11,21 +11,24 @@ import random
 
 from arcengine import FrameData, GameAction, GameState
 
-from harness.sim.mock_env import MockEnvironment
+from harness.sim.mock_env import ComboEnvironment, MockEnvironment
+
+# Both MockEnvironment and ComboEnvironment expose reset()/step()/game_name
+_AnyEnv = MockEnvironment | ComboEnvironment
 
 
 class RandomBaseline:
-    """Minimal random policy over a ``MockEnvironment``.
+    """Minimal random policy over a mock game environment.
 
     Chooses actions uniformly at random from the available set, excluding
     RESET (unless the game state requires it).
 
     Args:
-        env:  A ``MockEnvironment`` instance to play against.
+        env:  A ``MockEnvironment`` or ``ComboEnvironment`` instance.
         seed: RNG seed for determinism (default 0).
     """
 
-    def __init__(self, env: MockEnvironment, seed: int = 0) -> None:
+    def __init__(self, env: _AnyEnv, seed: int = 0) -> None:
         self._env = env
         self._rng = random.Random(seed)
 

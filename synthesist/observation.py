@@ -39,23 +39,72 @@ class Observation:
         return (int(self.grid.shape[0]), int(self.grid.shape[1]))
 
 
+# ARC-AGI-3 grids are at most 64×64 with integer cells in [0, 15] (the docs).
+# These bounds are enforced at the trust boundary so the rest of the core can
+# assume a clean, rectangular, in-range grid.
+MAX_GRID_DIM = 64
+MIN_CELL = 0
+MAX_CELL = 15
+
+
 def empty_grid() -> np.ndarray:
     """Return a 0×0 int32 array representing an absent grid."""
     return np.empty((0, 0), dtype=np.int32)
 
 
 def grid_from_raw(raw: list[list[int]]) -> np.ndarray:
-    """Convert a raw 2-D list of ints to an int32 numpy array.
+    """Convert a raw 2-D list of ints to a rectangular int32 numpy array.
+
+    Defensive against untrusted frames: a ragged (non-rectangular) ``raw`` is
+    coerced to a rectangle by padding short rows with 0 and truncating long rows
+    to the modal width, rather than raising. Returns an empty grid when ``raw``
+    is missing or has no width.
 
     Args:
-        raw: Nested list where raw[row][col] is an integer in [0, 15].
+        raw: Nested list where raw[row][col] is an integer (expected in [0, 15]).
 
     Returns:
-        numpy array of shape (H, W) and dtype int32.
+        numpy array of shape (H, W) and dtype int32 (possibly empty).
     """
     if not raw:
         return empty_grid()
-    return np.array(raw, dtype=np.int32)
+    try:
+        widths = [len(row) for row in raw]
+    except TypeError:
+        return empty_grid()
+    if not widths or max(widths) == 0:
+        return empty_grid()
+    if len(set(widths)) == 1:
+        return np.array(raw, dtype=np.int32)
+    # Ragged input — coerce to the modal width (pad with 0 / truncate).
+    from collections import Counter
+
+    width = Counter(widths).most_common(1)[0][0]
+    if width == 0:
+        return empty_grid()
+    rect = [(list(row)[:width] + [0] * (width - len(row)))[:width] for row in raw]
+    return np.array(rect, dtype=np.int32)
+
+
+def sanitize_grid(grid: np.ndarray) -> np.ndarray:
+    """Crop a grid to ``MAX_GRID_DIM`` and clamp cells into ``[MIN_CELL, MAX_CELL]``.
+
+    Fail-soft: out-of-range cell values are clamped (never raise) and oversized
+    grids are cropped, so a malformed or adversarial frame degrades gracefully
+    instead of corrupting the world model or inflating per-step latency.
+
+    Args:
+        grid: Raw int grid (any shape / values).
+
+    Returns:
+        An int32 grid of shape at most ``MAX_GRID_DIM × MAX_GRID_DIM`` with
+        cells in ``[MIN_CELL, MAX_CELL]``.
+    """
+    if grid.size == 0:
+        return grid
+    cropped = grid[:MAX_GRID_DIM, :MAX_GRID_DIM]
+    clamped: np.ndarray = np.clip(cropped, MIN_CELL, MAX_CELL).astype(np.int32)
+    return clamped
 
 
 def make_observation(
@@ -92,7 +141,7 @@ def make_observation(
         7: "ACTION7",
     }
 
-    current_grid = grid_from_raw(raw_frame[-1]) if raw_frame else empty_grid()
+    current_grid = sanitize_grid(grid_from_raw(raw_frame[-1])) if raw_frame else empty_grid()
 
     available: tuple[str, ...] = tuple(
         _ID_TO_NAME[i] for i in available_int_ids if i in _ID_TO_NAME

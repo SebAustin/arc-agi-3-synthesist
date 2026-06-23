@@ -7,7 +7,7 @@ All logic lives in ``synthesist.brain`` which is pure Python + numpy.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 # arcengine imports — only here
 from arcengine import FrameData, GameAction, GameState
@@ -29,9 +29,9 @@ def _get_agent_base() -> type:
         Agent base class (real or shim).
     """
     try:
-        from agents.agent import Agent  # type: ignore[import-not-found]
+        from agents.agent import Agent
 
-        return Agent  # type: ignore[return-value]
+        return cast("type", Agent)
     except ImportError:
         pass
 
@@ -61,7 +61,7 @@ def _get_agent_base() -> type:
             self.ROOT_URL = ROOT_URL
             self.arc_env = arc_env
             self.tags = tags or []
-            self.frames: list[FrameData] = [FrameData(levels_completed=0)]
+            self.frames: list[FrameData] = [FrameData(levels_completed=0, win_levels=0)]
             self.action_counter = 0
 
         @abstractmethod
@@ -73,7 +73,7 @@ def _get_agent_base() -> type:
         def cleanup(self, scorecard: Any = None) -> None:  # noqa: ARG002,B027
             """No-op cleanup for offline shim (intentionally non-abstract)."""
 
-    return _AgentShim  # type: ignore[return-value]
+    return _AgentShim
 
 
 def _build_observation(frame: FrameData) -> Any:
@@ -146,7 +146,7 @@ def _make_synthesist_class(agent_base: type) -> type:
         ``Synthesist`` class ready for instantiation.
     """
 
-    class Synthesist(agent_base):  # type: ignore[valid-type,misc]
+    class Synthesist(agent_base):  # type: ignore[misc]
         """Synthesist ARC-AGI-3 agent — offline, model-free, programmatic.
 
         Subclasses the framework ``Agent`` ABC.  The core decision engine
@@ -179,7 +179,7 @@ def _make_synthesist_class(agent_base: type) -> type:
             tags: list[str] | None = None,
             config: Config | None = None,
         ) -> None:
-            agent_base.__init__(
+            agent_base.__init__(  # type: ignore[misc]
                 self,
                 card_id=card_id,
                 game_id=game_id,
@@ -191,10 +191,15 @@ def _make_synthesist_class(agent_base: type) -> type:
             )
             self._config = config or Config()
             self._brain = SynthesistBrain(self._config)
+            # The framework loops `while not is_done and action_counter <= MAX_ACTIONS`.
+            # The class default (80) caps the WHOLE >=6-level game far too low; the
+            # per-level budget + global deadline govern, this is only a safety ceiling.
+            self.MAX_ACTIONS = self._config.max_actions_per_game
             logger.info(
-                "Synthesist initialised for game_id=%s seed=%d",
+                "Synthesist initialised for game_id=%s seed=%d max_actions=%d",
                 game_id,
                 self._config.seed,
+                self.MAX_ACTIONS,
             )
 
         # ──────────────────────────────────────────────────────────────
@@ -203,21 +208,24 @@ def _make_synthesist_class(agent_base: type) -> type:
 
         def is_done(
             self,
-            frames: list[FrameData],
-            latest_frame: FrameData,  # noqa: ARG002
+            frames: list[FrameData],  # noqa: ARG002
+            latest_frame: FrameData,
         ) -> bool:
-            """Return True only when the game state is WIN.
+            """Return True on WIN, or when the brain decides to abandon the game.
 
-            GAME_OVER is NOT terminal — the agent retries via RESET.
+            GAME_OVER alone is NOT terminal — the agent retries via RESET. But the
+            brain may signal give-up (global deadline near, or repeated no-progress
+            attempts) so the framework loop exits and this game's thread frees
+            shared wall-clock for games still winnable.
 
             Args:
                 frames:       Full frame history (unused).
                 latest_frame: Most recent snapshot.
 
             Returns:
-                True if and only if ``latest_frame.state is GameState.WIN``.
+                True iff the game is WON or the brain says to abandon it.
             """
-            return latest_frame.state is GameState.WIN
+            return latest_frame.state is GameState.WIN or self._brain.should_give_up()
 
         def choose_action(
             self,
@@ -239,11 +247,19 @@ def _make_synthesist_class(agent_base: type) -> type:
             Returns:
                 A ``GameAction`` present in ``latest_frame.available_actions``.
             """
-            obs = _build_observation(latest_frame)
-            internal_action = self._brain.decide(obs)
-            game_action = _translate(internal_action, latest_frame)
-            game_action.reasoning = f"synthesist:{internal_action.name}"
-            return game_action
+            try:
+                obs = _build_observation(latest_frame)
+                internal_action = self._brain.decide(obs)
+                game_action = _translate(internal_action, latest_frame)
+                # The framework attaches reasoning dynamically to the GameAction
+                # enum member (see random_agent.py); arcengine doesn't declare it.
+                game_action.reasoning = f"synthesist:{internal_action.name}"  # type: ignore[attr-defined]
+                return game_action
+            except Exception:
+                # Fail-soft: never let an untrusted/malformed frame crash the
+                # framework loop and forfeit the game — fall back to RESET.
+                logger.exception("choose_action failed; falling back to RESET")
+                return GameAction.RESET
 
     # Give the dynamic class a stable __name__ for introspection / registration
     Synthesist.__name__ = "Synthesist"

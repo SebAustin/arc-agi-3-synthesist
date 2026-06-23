@@ -29,7 +29,7 @@ def _centroid_dist(a: Object, b: Object) -> float:
     """Euclidean distance between two object centroids."""
     dr = a.centroid[0] - b.centroid[0]
     dc = a.centroid[1] - b.centroid[1]
-    return (dr**2 + dc**2) ** 0.5
+    return float((dr**2 + dc**2) ** 0.5)
 
 
 def match_objects(
