@@ -19,6 +19,7 @@ from arcengine import FrameData, GameState
 from harness.random_baseline import RandomBaseline
 from harness.sim.mock_env import (
     ComboEnvironment,
+    DecoySignalEnvironment,
     MockEnvironment,
     MultiRoomEnvironment,
     make_combo_env,
@@ -60,7 +61,7 @@ socket._real_socket = socket.socket  # type: ignore[attr-defined]
 # ---------------------------------------------------------------------------
 
 # Protocol: all environments expose reset()/step()/game_name
-_AnyEnv = MockEnvironment | ComboEnvironment | MultiRoomEnvironment
+_AnyEnv = MockEnvironment | ComboEnvironment | MultiRoomEnvironment | DecoySignalEnvironment
 
 
 def _run_synthesist(env: _AnyEnv, max_actions: int = 300) -> dict[str, int | float]:

@@ -127,12 +127,19 @@ def plan_next_toward_frontier(
     """Return the first action toward the most promising unexplored frontier state.
 
     A frontier state is one that has been reached before but still has untried
-    non-RESET actions. Dead states (all observed effects NULL) are excluded.
+    non-RESET actions.  Fully-explored states (all known actions tried) with
+    nothing but NULL effects are excluded; states that have untried actions are
+    always considered — even if every *tried* action produced NULL, the untried
+    actions may still lead somewhere useful.
+
+    The path to the chosen frontier is computed via
+    :py:meth:`~synthesist.model.graph.TransitionGraph.bfs_path_to`, which
+    guarantees the shortest known-edge path.
 
     When ``action_model`` is provided, frontier candidates are ranked by a
     heuristic that prefers states with untried productive actions and/or goal
     signals (actions that ever produced LEVEL_UP/WIN). Without an action model
-    the original simple predicate (any untried action ≤ 7) is used.
+    the original simple predicate (any untried action) is used.
 
     Args:
         graph:        Transition graph built during the current game.
@@ -156,7 +163,12 @@ def plan_next_toward_frontier(
         all_action_names = frozenset(a for a in available if a != "RESET")
 
     def is_useful_frontier(h: str) -> bool:
-        """True for reachable visited states with untried actions and not dead.
+        """True for reachable visited states that still have untried actions.
+
+        A state is a frontier whenever there exist known action names that have
+        not yet been tried from it — regardless of whether all *tried* edges
+        produced NULL.  Fully-explored null-only states return False (no untried
+        actions remain).
 
         Excludes ``current_hash`` so BFS always navigates *away* from here.
         """
@@ -164,34 +176,29 @@ def plan_next_toward_frontier(
             return False  # don't treat the current position as a destination
         if h not in visited_hashes:
             return False
-        if _is_dead_state(graph, h):
-            return False
         tried = graph.tried_actions(h)
         return bool(all_action_names - tried)
 
     # Collect all frontier candidates reachable from current state
     if action_model is not None:
         # Heuristic: find ALL frontier states via BFS, rank them, pick best
-        candidates = _collect_frontier_candidates(graph, current_hash, is_useful_frontier)
-        if not candidates:
+        candidate_hashes = _find_frontier_candidates(graph, current_hash, is_useful_frontier)
+        if not candidate_hashes:
             return None
 
         # Rank candidates by heuristic score (descending)
-        scored = [
-            (
-                _frontier_score(h, graph, action_model, all_action_names),
-                path,
-                h,
-            )
-            for h, path in candidates
+        scored: list[tuple[float, str]] = [
+            (_frontier_score(h, graph, action_model, all_action_names), h) for h in candidate_hashes
         ]
         scored.sort(key=lambda t: t[0], reverse=True)
 
-        for score, path, _h in scored:
+        for score, best_hash in scored:
             if score <= 0.0:
                 break  # no useful signal in remaining candidates
-            if not path:
-                continue  # already at the frontier state — skip
+            # Compute shortest path to this specific frontier via bfs_path_to
+            path = graph.bfs_path_to(current_hash, best_hash)
+            if path is None or not path:
+                continue  # already at frontier or no path — skip
             first_action = path[0]
             if first_action not in available_set or first_action == "ACTION6":
                 continue
@@ -212,16 +219,18 @@ def plan_next_toward_frontier(
     return simple(first_action)
 
 
-def _collect_frontier_candidates(
+def _find_frontier_candidates(
     graph: TransitionGraph,
     from_hash: str,
     frontier_predicate: object,
-) -> list[tuple[str, list[str]]]:
-    """Collect ALL frontier states reachable from ``from_hash`` via BFS.
+) -> list[str]:
+    """Collect all frontier state hashes reachable from ``from_hash`` via BFS.
 
-    Unlike ``graph.bfs`` (which stops at the first match), this visits the
-    entire reachable graph and returns every node satisfying the predicate,
-    together with the shortest path from ``from_hash`` to it.
+    Unlike :py:meth:`~synthesist.model.graph.TransitionGraph.bfs` (which stops
+    at the first match), this visits the entire reachable subgraph and returns
+    every node satisfying ``frontier_predicate``.  Paths are not stored here;
+    callers use :py:meth:`~synthesist.model.graph.TransitionGraph.bfs_path_to`
+    to retrieve the shortest path to a specific candidate after ranking.
 
     Args:
         graph:              Transition graph.
@@ -229,33 +238,30 @@ def _collect_frontier_candidates(
         frontier_predicate: Callable ``(state_hash: str) -> bool``.
 
     Returns:
-        List of ``(state_hash, path_of_action_keys)`` pairs.
+        List of frontier state hashes reachable from ``from_hash``.
     """
-    from collections import deque
+    from collections import defaultdict, deque
 
     predicate = frontier_predicate  # mypy: callable
 
-    # Build adjacency
-    from collections import defaultdict
-
+    # Build adjacency from known edges
     adj: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for (fh, ak), edge in graph._edges.items():
         adj[fh].append((ak, edge.to_hash))
 
     visited: set[str] = {from_hash}
-    queue: deque[tuple[str, list[str]]] = deque([(from_hash, [])])
-    results: list[tuple[str, list[str]]] = []
+    queue: deque[str] = deque([from_hash])
+    results: list[str] = []
 
     while queue:
-        current, path = queue.popleft()
-        for action_key, next_hash in adj.get(current, []):
+        current = queue.popleft()
+        for _action_key, next_hash in adj.get(current, []):
             if next_hash in visited:
                 continue
-            new_path = path + [action_key]
-            if predicate(next_hash):  # type: ignore[operator]
-                results.append((next_hash, new_path))
             visited.add(next_hash)
-            queue.append((next_hash, new_path))
+            if predicate(next_hash):  # type: ignore[operator]
+                results.append(next_hash)
+            queue.append(next_hash)
 
     return results
 

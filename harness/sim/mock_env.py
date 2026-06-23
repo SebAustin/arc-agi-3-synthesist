@@ -609,6 +609,178 @@ class MultiRoomEnvironment:
 
 
 # ---------------------------------------------------------------------------
+# Decoy-Signal discriminating game
+# ---------------------------------------------------------------------------
+#
+# Purpose: provide a CAUSAL proof that plan_next_toward_frontier is load-
+# bearing.  The game is deliberately designed so that:
+#
+#   a) After the agent has explored Level-0 (trivially solved via ACTION1 →
+#      WIN), the global action model records ACTION1 as a LEVEL_UP producer,
+#      giving it a "goal signal".
+#
+#   b) In Level-1 the topology is:
+#        START_L1 ──ACTION1──► TRAP  (dead: all actions NULL self-loops)
+#        START_L1 ──ACTION2──► TRAP
+#        START_L1 ──ACTION3──► FRONTIER   ← only productive path
+#        START_L1 ──ACTION4──► TRAP
+#        START_L1 ──ACTION5──► TRAP
+#        START_L1 ──ACTION7──► TRAP
+#        FRONTIER ──ACTION1..5──► FRONTIER  (NULL self-loops)
+#        FRONTIER ──ACTION7──► WIN
+#
+#      Because ACTION1 carries a goal signal (+3.0 curiosity bonus on top
+#      of its 4.0 CHANGED-edge base score), the curiosity fallback always
+#      scores ACTION1 at ~7.0 from START_L1 while all other CHANGED actions
+#      score ~4.0.  Without the frontier planner the agent re-enters TRAP on
+#      every attempt; it NEVER reaches FRONTIER and does not win Level-1
+#      within the ``max_failed_attempts`` budget.
+#
+#      With the frontier planner active, after Phase A has exhausted all six
+#      actions from START_L1 (each visit going to TRAP or FRONTIER), the
+#      planner identifies FRONTIER as the only non-fully-explored reachable
+#      state (TRAP is fully explored with all-NULL effects) and navigates
+#      directly via ACTION3.  Phase A then tries the one remaining untried
+#      action at FRONTIER (ACTION7) → WIN.
+#
+# Grid colours used:
+#   Level 0  start  : [[1, 0], [0, 1]]
+#   Level 0  win    : [[9, 0], [0, 9]]   (after LEVEL_UP via ACTION1)
+#   Level 1  start  : [[2, 0], [0, 2]]
+#   TRAP            : [[3, 0], [0, 0]]
+#   FRONTIER        : [[4, 4], [4, 4]]
+#   WIN (Level 1)   : [[9, 9], [9, 9]]
+
+_DS_L0_START: list[list[int]] = [[1, 0], [0, 1]]
+_DS_L0_WIN: list[list[int]] = [[9, 0], [0, 9]]
+_DS_L1_START: list[list[int]] = [[2, 0], [0, 2]]
+_DS_TRAP: list[list[int]] = [[3, 0], [0, 0]]
+_DS_FRONTIER: list[list[int]] = [[4, 4], [4, 4]]
+_DS_WIN: list[list[int]] = [[9, 9], [9, 9]]
+
+
+class DecoySignalEnvironment:
+    """Two-level discriminating game with a misleading goal-signal decoy.
+
+    Level 0 — trivial:
+        ACTION1 → LEVEL_UP immediately.  This plants a "goal signal" on
+        ACTION1 in the brain's action model.
+
+    Level 1 — discriminating:
+        Five of the six simple actions from START_L1 lead to a single shared
+        TRAP state (all moves are NULL self-loops there).  ACTION3 leads to
+        FRONTIER, where ACTION7 is the only productive action (→ WIN).
+
+        Curiosity always picks ACTION1 from START_L1 (misleading goal signal
+        inflates its score to ~7.0, vs ~4.0 for the others).  Without the
+        frontier planner the agent loops ACTION1→TRAP forever and fails.
+        With the planner it navigates ACTION3→FRONTIER→ACTION7→WIN.
+
+    This game satisfies the CAUSAL requirement: removing
+    ``plan_next_toward_frontier`` causes the agent to fail Level-1 within
+    any finite ``max_failed_attempts`` budget, while with the planner active
+    it wins in the minimum possible actions.
+    """
+
+    _NUM_LEVELS: int = 2
+
+    def __init__(self) -> None:
+        self.game_name: str = "decoy_signal"
+        self._win_levels: int = self._NUM_LEVELS
+        self._levels_completed: int = 0
+        self._state: GameState = GameState.NOT_PLAYED
+        # Internal sub-state for Level 1
+        # "start" | "trap" | "frontier"
+        self._l1_room: str = "start"
+
+    # ------------------------------------------------------------------
+    # Public interface (mirrors MockEnvironment)
+    # ------------------------------------------------------------------
+
+    def reset(self) -> FrameData:
+        """Reset to initial state."""
+        self._levels_completed = 0
+        self._state = GameState.NOT_PLAYED
+        self._l1_room = "start"
+        return self._make_frame()
+
+    def step(self, action: GameAction) -> FrameData:  # noqa: C901
+        """Advance the decoy-signal game by one action."""
+        if action is GameAction.RESET:
+            if self._state == GameState.NOT_PLAYED:
+                self._state = GameState.NOT_FINISHED
+            else:
+                self._state = GameState.NOT_FINISHED
+                self._l1_room = "start"
+            return self._make_frame()
+
+        action_id = action.value
+
+        # ── Level 0 ───────────────────────────────────────────────────
+        if self._levels_completed == 0:
+            if action_id == 1:  # ACTION1 → LEVEL_UP
+                self._levels_completed = 1
+                self._l1_room = "start"
+                # Stay NOT_FINISHED (two-level game; level 1 still to go)
+            # All other actions are no-ops in Level 0
+            return self._make_frame()
+
+        # ── Level 1 ───────────────────────────────────────────────────
+        if self._l1_room == "start":
+            if action_id == 3:  # ACTION3 → FRONTIER
+                self._l1_room = "frontier"
+            elif action_id in (1, 2, 4, 5, 7):  # all others → TRAP
+                self._l1_room = "trap"
+            # action_id not in (1,2,3,4,5,7) → no-op (stays at start)
+            return self._make_frame()
+
+        if self._l1_room == "trap":
+            # All actions are NULL self-loops — no state change
+            return self._make_frame()
+
+        if self._l1_room == "frontier":
+            if action_id == 7:  # ACTION7 → WIN
+                self._levels_completed += 1
+                self._state = GameState.WIN
+            # All other actions are NULL self-loops at FRONTIER
+            return self._make_frame()
+
+        # Unreachable: return current frame
+        return self._make_frame()  # pragma: no cover
+
+    def current_frame(self) -> FrameData:
+        """Return the current ``FrameData`` without advancing state."""
+        return self._make_frame()
+
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
+
+    def _make_frame(self) -> FrameData:
+        """Construct a ``FrameData`` from current internal state."""
+        if self._state == GameState.WIN:
+            grid = _DS_WIN
+        elif self._levels_completed == 0:
+            grid = _DS_L0_START
+        elif self._l1_room == "trap":
+            grid = _DS_TRAP
+        elif self._l1_room == "frontier":
+            grid = _DS_FRONTIER
+        else:
+            # Level 1 start (also shown briefly after LEVEL_UP from Level 0)
+            grid = _DS_L1_START
+        frame_list: list[list[list[int]]] = [grid]
+        return FrameData(
+            game_id=self.game_name,
+            frame=frame_list,
+            state=self._state,
+            levels_completed=self._levels_completed,
+            win_levels=self._win_levels,
+            available_actions=list(range(8)),
+        )
+
+
+# ---------------------------------------------------------------------------
 # Factory helpers for test convenience
 # ---------------------------------------------------------------------------
 
@@ -636,3 +808,13 @@ def make_combo_env() -> ComboEnvironment:
 def make_multiroom_env() -> MultiRoomEnvironment:
     """Return a fresh multi-room backtrack-navigation ``MultiRoomEnvironment``."""
     return MultiRoomEnvironment()
+
+
+def make_decoy_signal_env() -> DecoySignalEnvironment:
+    """Return a fresh decoy-signal discriminating ``DecoySignalEnvironment``.
+
+    This environment is used by the causal frontier-planner tests to prove
+    that ``plan_next_toward_frontier`` is load-bearing: the planner wins
+    Level-1 directly while curiosity-only loops on the misleading decoy.
+    """
+    return DecoySignalEnvironment()

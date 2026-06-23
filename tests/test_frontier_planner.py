@@ -5,15 +5,21 @@ Covers:
   - _is_dead_state helper
   - Brain wires frontier action after plan_next returns None
   - New multi-room game: Synthesist solves it; existing games unchanged
+  - CAUSAL test: plan_next_toward_frontier is load-bearing on DecoySignalEnvironment
 """
 
 from __future__ import annotations
 
+from typing import Any
+from unittest.mock import patch
+
 import numpy as np
 
+import synthesist.brain as brain_module
 from harness.offline_runner import _run_synthesist
 from harness.random_baseline import RandomBaseline
-from harness.sim.mock_env import make_multiroom_env
+from harness.sim.mock_env import make_decoy_signal_env, make_multiroom_env
+from synthesist.agent import Synthesist
 from synthesist.brain import SynthesistBrain
 from synthesist.config import Config
 from synthesist.model.graph import TransitionGraph
@@ -375,3 +381,184 @@ class TestMultiRoomGame:
         env = make_combo_env()
         result = _run_synthesist(env, max_actions=300)
         assert result["levels_completed"] >= 2
+
+
+# ---------------------------------------------------------------------------
+# CAUSAL test: plan_next_toward_frontier is load-bearing
+# ---------------------------------------------------------------------------
+
+
+def _run_decoy_signal(
+    *,
+    stub_frontier_planner: bool,
+    max_actions: int = 500,
+) -> dict[str, Any]:
+    """Run Synthesist on ``DecoySignalEnvironment`` and return outcome metrics.
+
+    Uses a tight per-attempt budget (6 actions) so the frontier planner's
+    BFS shortest-path navigation is the only way to reach FRONTIER→WIN
+    before ``max_failed_attempts`` is exhausted.
+
+    With ``stub_frontier_planner=True`` the brain's ``plan_next_toward_frontier``
+    reference is replaced with a no-op that always returns ``None``, replicating
+    a world where the function is absent.
+
+    Args:
+        stub_frontier_planner: When True, patch the frontier planner to None.
+        max_actions:           Safety cap on total environment steps.
+
+    Returns:
+        Dict with keys:
+            - ``levels_completed`` (int)
+            - ``total_actions``    (int)
+            - ``won``              (bool)
+    """
+    from arcengine import FrameData, GameState
+
+    # Tight budget exposes the discrimination: Phase A at FRONTIER is
+    # interrupted after 5 probes (actions 1–5), leaving ACTION7 untried.
+    # The frontier planner then routes ACTION3→FRONTIER→ACTION7 in 2 actions.
+    # Without the planner, curiosity always picks ACTION1 (goal-signal decoy,
+    # score 7.0) which leads to TRAP — and the agent runs out of attempts.
+    cfg = Config(
+        seed=42,
+        max_actions_per_level=6,  # tight per-attempt budget
+        max_failed_attempts=20,  # enough attempts for the planner to fire
+    )
+
+    env = make_decoy_signal_env()
+    agent = Synthesist(
+        card_id="offline",
+        game_id=env.game_name,
+        agent_name="synthesist-offline",
+        ROOT_URL="http://localhost",
+        record=False,
+        arc_env=None,
+        config=cfg,
+    )
+
+    frame = env.reset()
+    total_actions = 0
+    won = False
+
+    # Patch the brain module's local binding of plan_next_toward_frontier.
+    # The brain imports it with ``from synthesist.plan.search import …``,
+    # creating a module-level name; patching the search module would NOT
+    # affect the brain's already-captured reference.
+    noop: Any = None  # typing: ignore
+
+    def _run() -> None:
+        nonlocal frame, total_actions, won
+        for _ in range(max_actions):
+            frames: list[FrameData] = [frame]
+            if agent.is_done(frames, frame):
+                break
+            game_action = agent.choose_action(frames, frame)
+            frame = env.step(game_action)
+            total_actions += 1
+            if frame.state is GameState.WIN:
+                won = True
+                break
+
+    if stub_frontier_planner:
+        with patch.object(brain_module, "plan_next_toward_frontier", return_value=noop):
+            _run()
+    else:
+        _run()
+
+    return {
+        "levels_completed": frame.levels_completed,
+        "total_actions": total_actions,
+        "won": won,
+    }
+
+
+class TestFrontierPlannerCausal:
+    """CAUSAL tests proving plan_next_toward_frontier is load-bearing.
+
+    Game topology (DecoySignalEnvironment):
+      Level 0: ACTION1 → LEVEL_UP  (plants goal-signal on ACTION1)
+      Level 1 start: ACTION3 → FRONTIER; all others → TRAP (null loops)
+      FRONTIER: ACTION7 → WIN; all others → null loops
+
+    Without the planner:
+      Curiosity assigns ACTION1 score 7.0 (goal-signal +3.0 + CHANGED 4.0)
+      vs ACTION3 score 4.0.  The agent loops ACTION1→TRAP forever until
+      ``max_failed_attempts`` is exhausted without reaching Level 2.
+
+    With the planner:
+      After Phase A exhausts simple probes from START_L1, the frontier
+      planner's BFS finds FRONTIER (untried ACTION7 remains) and returns
+      ACTION3 as the first step.  The agent then navigates ACTION3→FRONTIER
+      →ACTION7→WIN, completing Level 1.
+    """
+
+    def test_planner_on_wins_level1(self) -> None:
+        """With the frontier planner active the agent completes both levels."""
+        result = _run_decoy_signal(stub_frontier_planner=False)
+        assert result["won"], (
+            f"Planner-ON: expected WIN but got "
+            f"levels={result['levels_completed']}, actions={result['total_actions']}"
+        )
+        assert result["levels_completed"] >= 2, (
+            f"Planner-ON: expected >=2 levels, got {result['levels_completed']}"
+        )
+
+    def test_planner_off_fails_level1(self) -> None:
+        """Without the frontier planner the agent cannot complete Level 1.
+
+        Curiosity is misled by the goal-signal decoy on ACTION1 and loops
+        ACTION1→TRAP until max_failed_attempts is exhausted.
+        """
+        result = _run_decoy_signal(stub_frontier_planner=True)
+        assert not result["won"], (
+            f"Planner-OFF should NOT win but got "
+            f"won={result['won']}, levels={result['levels_completed']}, "
+            f"actions={result['total_actions']}"
+        )
+        assert result["levels_completed"] < 2, (
+            f"Planner-OFF: should have stalled at Level 1 but completed "
+            f"{result['levels_completed']} levels"
+        )
+
+    def test_planner_on_uses_fewer_actions_than_off(self) -> None:
+        """Planner-ON wins in strictly fewer total actions than planner-OFF burns failing.
+
+        This is the headline causal assertion: the planner is not just a tie
+        — it delivers a materially better outcome on a game specifically
+        designed to expose the greedy curiosity failure mode.
+        """
+        on = _run_decoy_signal(stub_frontier_planner=False)
+        off = _run_decoy_signal(stub_frontier_planner=True)
+
+        assert on["won"], "Planner-ON must win for this comparison to be meaningful"
+        assert on["total_actions"] < off["total_actions"], (
+            f"Planner-ON ({on['total_actions']} actions) should be strictly "
+            f"fewer than planner-OFF ({off['total_actions']} actions)"
+        )
+
+    def test_bfs_path_to_is_used_by_frontier_planner(self) -> None:
+        """TransitionGraph.bfs_path_to is called during a real game run.
+
+        This confirms that bfs_path_to is no longer dead code — it is
+        invoked by plan_next_toward_frontier during the DecoySignalEnvironment
+        game when the frontier planner navigates toward FRONTIER.
+        """
+        from synthesist.model.graph import TransitionGraph
+
+        call_count = 0
+        original_bfs_path_to = TransitionGraph.bfs_path_to
+
+        def counting_bfs_path_to(self: TransitionGraph, *args: Any, **kwargs: Any) -> Any:
+            nonlocal call_count
+            call_count += 1
+            return original_bfs_path_to(self, *args, **kwargs)
+
+        with patch.object(TransitionGraph, "bfs_path_to", counting_bfs_path_to):
+            result = _run_decoy_signal(stub_frontier_planner=False)
+
+        assert result["won"], "Planner-ON must win for bfs_path_to to be exercised"
+        assert call_count > 0, (
+            f"Expected bfs_path_to to be called at least once during a winning run, "
+            f"but it was never called (call_count={call_count})"
+        )

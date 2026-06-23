@@ -374,20 +374,30 @@ class TestPlanSearch:
         result = plan_next_toward_frontier(g, "A", ("ACTION1",))
         assert result is None
 
-    def test_plan_next_toward_frontier_returns_none_when_already_at_frontier(self) -> None:
-        """When the current node is itself a frontier node, BFS returns [] -> None.
+    def test_plan_next_toward_frontier_navigates_to_other_frontier_when_at_frontier(
+        self,
+    ) -> None:
+        """When at a frontier node, the planner navigates toward OTHER frontier nodes.
 
-        A is the current node and also a source with < 7 tried actions, so
-        goal_predicate(A) is True immediately and bfs() returns [].  The
-        function treats an empty path the same as no path -> None.
+        A is the current node (tried ACTION1 → already a frontier).
+        B is reachable via ACTION1 and still has untried actions (ACTION1, ACTION3,
+        etc.) because only ACTION2 has been tried.  The planner finds B as a
+        reachable frontier and returns ACTION1 to start navigating there.
+
+        This replaces the old test that expected None — the previous behaviour was
+        based on BFS returning [] when the current node matched the frontier
+        predicate.  The refactored ``is_useful_frontier`` explicitly excludes
+        ``current_hash`` so BFS always navigates *away* from the current position,
+        allowing it to find reachable frontier states like B.
         """
         g = TransitionGraph()
         g.add("A", "ACTION1", "B", "NULL")
         g.add("B", "ACTION2", "C", "NULL")
-        # A is in _tried (1 action tried < 7) -> frontier_predicate('A') is True
-        # BFS: starting node is the goal -> returns [] -> plan returns None
+        # B is a frontier (tried: {ACTION2}; all_action_names contains more actions)
+        # The planner should return ACTION1 (path A → B)
         result = plan_next_toward_frontier(g, "A", ("ACTION1",))
-        assert result is None
+        assert result is not None
+        assert result.name == "ACTION1"
 
     def test_plan_next_toward_frontier_action6_skipped(self) -> None:
         """Frontier path starting with ACTION6 returns None."""
