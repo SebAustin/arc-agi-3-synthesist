@@ -23,6 +23,11 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
 ]
+advisor = [
+    "transformers>=4.44",
+    "torch>=2.2",
+    "accelerate>=0.33",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -62,4 +67,9 @@ files = ["synthesist"]
 # The vendored framework and competition runtime ship without type stubs.
 [[tool.mypy.overrides]]
 module = ["agents.*", "arc_agi.*"]
+ignore_missing_imports = true
+
+# Optional advisor dependencies — not installed in the core gate.
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*", "accelerate.*"]
 ignore_missing_imports = true

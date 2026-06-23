@@ -80,11 +80,25 @@ A follow-up build pass added two capabilities on top of the SOLID baseline, each
   baseline + a `FakeAdvisor` test-double covering valid/None/unavailable/raising cases). The
   submission path stays model-free; no model is loaded.
 
+## 3c. Phase 3 — model-backed advisor pipeline (built, CPU-verified)
+
+The full advisor pipeline is now implemented (`synthesist/advisor/encoding.py`,
+`model_advisor.py`): grid→bounded-prompt encoding, `ModelAdvisor` with an injectable generator,
+a lazy `make_transformers_generator` factory, and robust JSON→`Action` parsing with validation +
+fail-soft. Production model: **Qwen2.5-Coder-32B/7B-Instruct** (Apache-2.0); CPU smoke model:
+**Qwen2.5-0.5B-Instruct** (Apache-2.0). `torch`/`transformers` are an optional `[advisor]` extra;
+importing the model-free path loads neither (lazy import — verified). Default `advisor_enabled=False`
+→ no-op stub → zero behavior change (339 tests pass; offline_runner identical). **Verified on CPU:**
+encode/parse robustness (44 tests), `ModelAdvisor` via fake generator (19 tests), and a real
+end-to-end inference run of the 0.5B model (pipeline executes; the 0.5B is too small to follow the
+JSON instruction — expected). **Deferred to the RTX 6000:** production reasoning quality. See
+`docs/ADVISOR.md` for the GPU/Kaggle wiring.
+
 ## 4. Deferred (future work)
 
-- **Phase 3 — real model on the RTX 6000:** the advisor *seam* is wired and proven safe; loading
-  an actual quantized open-weight model is deferred to the GPU run (no GPU here), contingent on
-  profiling headroom in the 9h budget. Weights must be Apache/MIT for the OSS rule.
+- **Phase 3 — production model on the RTX 6000:** the pipeline is built and CPU-verified; running a
+  real quantized open-weight model for actual reasoning lift is deferred to the GPU run, contingent
+  on profiling headroom in the 9h budget. Weights must stay Apache/MIT for the OSS rule.
 - **Phase 2 depth:** richer goal heuristics / LRTA*-style replanning beyond BFS-over-known-graph.
 - **Notebook DRY-RUN suite:** the notebook smoke test still uses the older `navigate` game rather
   than the `pinpoint`/`combo`/`multiroom`/`decoy` discriminators (the authoritative harness uses

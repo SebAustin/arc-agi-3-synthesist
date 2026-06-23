@@ -6,7 +6,7 @@ specification (REQUIREMENTS.md, FR-18, FR-19, FR-25, FR-10).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -29,6 +29,16 @@ class Config:
         deadline_seconds:      Global wall-clock budget in seconds (default 32 400 = 9 h).
         safety_margin_seconds: Seconds before deadline to start terminating (default 300).
         advisor_enabled:       Whether the local-model advisor is active (default False).
+                               Keep False on the model-free submission path.
+        advisor_model_id:      HuggingFace model ID (or local path) for the
+                               transformers-backed advisor.  None disables model
+                               construction even when advisor_enabled is True.
+                               Example: "Qwen/Qwen2.5-Coder-32B-Instruct".
+        advisor_max_new_tokens: Maximum tokens the advisor model may generate per
+                               call (default 64).  Kept small to bound latency.
+        advisor_timeout_s:     Wall-clock seconds after which an advisor inference
+                               result is discarded (default 5.0).  The brain falls
+                               through to planning regardless of the model's output.
     """
 
     seed: int = 42
@@ -39,3 +49,6 @@ class Config:
     deadline_seconds: float = 32_400.0
     safety_margin_seconds: float = 300.0
     advisor_enabled: bool = False
+    advisor_model_id: str | None = field(default=None)
+    advisor_max_new_tokens: int = 64
+    advisor_timeout_s: float = 5.0

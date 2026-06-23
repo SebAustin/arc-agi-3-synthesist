@@ -12,6 +12,7 @@ from typing import Any, cast
 # arcengine imports — only here
 from arcengine import FrameData, GameAction, GameState
 
+from synthesist.advisor.local_vlm import LocalAdvisor
 from synthesist.brain import SynthesistBrain
 from synthesist.config import Config
 from synthesist.observation import make_observation
@@ -136,6 +137,46 @@ def _translate(internal_action: Any, frame: FrameData) -> GameAction:
     return game_action
 
 
+def _build_advisor(config: Config) -> LocalAdvisor:
+    """Construct the correct advisor for the given config.
+
+    When ``advisor_enabled`` is True AND ``advisor_model_id`` is set, a
+    ``ModelAdvisor`` backed by a transformers generator is returned.  In all
+    other cases — including the default ``Config()`` — the no-op
+    ``LocalAdvisor()`` stub is returned, ensuring zero behaviour change on
+    the model-free submission path.
+
+    The transformers/torch imports happen lazily inside
+    ``make_transformers_generator`` so this function is safe to call without
+    the ``[advisor]`` extra installed.
+
+    Args:
+        config: Runtime configuration.
+
+    Returns:
+        A ``LocalAdvisor`` instance (real model or no-op stub).
+    """
+    if not config.advisor_enabled or config.advisor_model_id is None:
+        return LocalAdvisor()
+
+    try:
+        from synthesist.advisor.model_advisor import ModelAdvisor, make_transformers_generator
+
+        gen = make_transformers_generator(
+            config.advisor_model_id,
+            max_new_tokens=config.advisor_max_new_tokens,
+        )
+        logger.info("ModelAdvisor constructed with model %r", config.advisor_model_id)
+        return ModelAdvisor(gen, config)
+    except Exception:
+        logger.warning(
+            "Failed to build ModelAdvisor for %r; falling back to no-op stub",
+            config.advisor_model_id,
+            exc_info=True,
+        )
+        return LocalAdvisor()
+
+
 def _make_synthesist_class(agent_base: type) -> type:
     """Construct the Synthesist class dynamically against the resolved base.
 
@@ -190,7 +231,7 @@ def _make_synthesist_class(agent_base: type) -> type:
                 tags=tags,
             )
             self._config = config or Config()
-            self._brain = SynthesistBrain(self._config)
+            self._brain = SynthesistBrain(self._config, _build_advisor(self._config))
             # The framework loops `while not is_done and action_counter <= MAX_ACTIONS`.
             # The class default (80) caps the WHOLE >=6-level game far too low; the
             # per-level budget + global deadline govern, this is only a safety ceiling.
