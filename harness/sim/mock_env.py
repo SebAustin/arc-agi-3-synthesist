@@ -470,6 +470,145 @@ class ComboEnvironment:
 
 
 # ---------------------------------------------------------------------------
+# Multi-room backtrack navigation game
+# ---------------------------------------------------------------------------
+#
+# Layout (four distinct rooms, each with a unique grid):
+#
+#   Room A (start) ──ACTION2──► Room B ──ACTION3──► Room C ──ACTION4──► Room D
+#                                                                           │
+#                                                                        ACTION1
+#                                                                           │
+#                                                                        LEVEL_UP / WIN
+#
+# In each room, all other simple actions (ACTION1, ACTION3–5, ACTION7 in room A;
+# ACTION1, ACTION2, ACTION4–5, ACTION7 in room B; etc.) are no-ops.
+#
+# After local probing (Phase A) the agent is "stuck" in a room where all
+# local actions are confirmed no-ops except the room-transition action it
+# already recorded in the graph.  The frontier planner navigates the
+# known-graph path A→B→C→D and then executes ACTION1 to win.
+#
+# The old curiosity/random fallback can also eventually find the path, but
+# it wanders (revisiting rooms, trying no-ops) and takes many more actions.
+# With budget=120 the frontier planner wins in ~20 actions; random wanders.
+#
+# This game has TWO levels:
+#   Level 0: navigate A→B→C→D and press ACTION1 → LEVEL_UP
+#   Level 1: same maze, same solution → WIN
+#
+# Rooms are distinguished by their grid color so the state hash is unique.
+
+_ROOM_A_GRID: list[list[int]] = [[1, 0], [0, 1]]  # room A
+_ROOM_B_GRID: list[list[int]] = [[0, 2], [2, 0]]  # room B
+_ROOM_C_GRID: list[list[int]] = [[3, 3], [0, 0]]  # room C
+_ROOM_D_GRID: list[list[int]] = [[0, 0], [4, 4]]  # room D
+_ROOM_WIN_GRID: list[list[int]] = [[5, 5], [5, 5]]  # win state
+
+
+class MultiRoomEnvironment:
+    """Four-room backtrack-navigation game.
+
+    Win condition: from Room A, navigate A→B→C→D (via ACTION2, ACTION3,
+    ACTION4 in sequence) then press ACTION1 in Room D to advance.
+
+    Two levels: level 0 produces LEVEL_UP, level 1 produces WIN.
+
+    Discriminating property: after Phase A exhausts local probes in each
+    room, the agent must use known-graph edges to navigate toward Room D.
+    The frontier-directed planner follows the shortest path through the graph;
+    a random/curiosity fallback wanders among rooms.
+    """
+
+    _NUM_LEVELS: int = 2
+
+    # Map from room name to the action that transitions OUT of it
+    _EXIT_ACTIONS: dict[str, int] = {
+        "A": 2,  # ACTION2 (id=2) exits Room A → B
+        "B": 3,  # ACTION3 (id=3) exits Room B → C
+        "C": 4,  # ACTION4 (id=4) exits Room C → D
+    }
+    _ROOM_GRIDS: dict[str, list[list[int]]] = {
+        "A": _ROOM_A_GRID,
+        "B": _ROOM_B_GRID,
+        "C": _ROOM_C_GRID,
+        "D": _ROOM_D_GRID,
+    }
+    _NEXT_ROOM: dict[str, str] = {"A": "B", "B": "C", "C": "D"}
+
+    def __init__(self) -> None:
+        self.game_name: str = "multiroom"
+        self._win_levels: int = self._NUM_LEVELS
+        self._levels_completed: int = 0
+        self._state: GameState = GameState.NOT_PLAYED
+        self._current_room: str = "A"
+
+    # ------------------------------------------------------------------
+    # Public interface (mirrors MockEnvironment)
+    # ------------------------------------------------------------------
+
+    def reset(self) -> FrameData:
+        """Reset the environment to its initial state."""
+        self._levels_completed = 0
+        self._state = GameState.NOT_PLAYED
+        self._current_room = "A"
+        return self._make_frame()
+
+    def step(self, action: GameAction) -> FrameData:
+        """Advance the multi-room game by one action."""
+        if action is GameAction.RESET:
+            if self._state == GameState.NOT_PLAYED:
+                self._state = GameState.NOT_FINISHED
+            else:
+                self._state = GameState.NOT_FINISHED
+                self._current_room = "A"
+            return self._make_frame()
+
+        action_id = action.value
+
+        # In Room D: ACTION1 advances the level
+        if self._current_room == "D" and action_id == 1:
+            self._levels_completed += 1
+            self._current_room = "A"  # reset to start for next level
+            if self._levels_completed >= self._NUM_LEVELS:
+                self._state = GameState.WIN
+            return self._make_frame()
+
+        # Room transition: check if this action is the exit for current room
+        exit_action = self._EXIT_ACTIONS.get(self._current_room)
+        if exit_action is not None and action_id == exit_action:
+            self._current_room = self._NEXT_ROOM[self._current_room]
+            return self._make_frame()
+
+        # All other actions: no-op (grid unchanged, state unchanged)
+        return self._make_frame()
+
+    def current_frame(self) -> FrameData:
+        """Return the current ``FrameData`` without advancing state."""
+        return self._make_frame()
+
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
+
+    def _make_frame(self) -> FrameData:
+        """Construct a ``FrameData`` from current internal state."""
+        if self._state == GameState.WIN:
+            grid = _ROOM_WIN_GRID
+        else:
+            grid = self._ROOM_GRIDS.get(self._current_room, _ROOM_A_GRID)
+        frame_list: list[list[list[int]]] = [grid]
+        return FrameData(
+            game_id=self.game_name,
+            frame=frame_list,
+            state=self._state,
+            levels_completed=self._levels_completed,
+            win_levels=self._win_levels,
+            available_actions=list(range(8)),  # all actions available
+        )
+
+
+# ---------------------------------------------------------------------------
 # Factory helpers for test convenience
 # ---------------------------------------------------------------------------
 
@@ -492,3 +631,8 @@ def make_pinpoint_env() -> MockEnvironment:
 def make_combo_env() -> ComboEnvironment:
     """Return a fresh combo-game ``ComboEnvironment``."""
     return ComboEnvironment()
+
+
+def make_multiroom_env() -> MultiRoomEnvironment:
+    """Return a fresh multi-room backtrack-navigation ``MultiRoomEnvironment``."""
+    return MultiRoomEnvironment()

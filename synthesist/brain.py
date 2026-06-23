@@ -9,7 +9,9 @@ State machine (per ``decide`` call):
   3. Replay cached winning sequence if available for current level
   4. Phase A — probe untried simple actions in this state-context
   5. Phase B — probe salient ACTION6 coordinates
-  6. Planning — BFS toward goal-adjacent frontier
+  5.5 Advisor (optional, flag-gated) — consult LocalAdvisor if enabled
+  6. Planning step A — BFS toward goal-adjacent frontier (plan_next)
+  6.5 Planning step B — frontier-directed deepening (plan_next_toward_frontier)
   7. Curiosity fallback — top of ranked actions
   8. Budget guard — RESET if level exhausted or near deadline
 """
@@ -22,6 +24,7 @@ import random
 import numpy as np
 
 from synthesist.actions import Action, reset, simple
+from synthesist.advisor.local_vlm import LocalAdvisor
 from synthesist.config import Config
 from synthesist.explore.coord_probe import salient_coordinates
 from synthesist.explore.curiosity import rank_actions
@@ -33,7 +36,7 @@ from synthesist.observation import Observation
 from synthesist.perception.diff import ChangedCells, classify_effect, grid_diff
 from synthesist.perception.segment import Object, connected_components, estimate_background
 from synthesist.plan.budget import Budget
-from synthesist.plan.search import plan_next
+from synthesist.plan.search import plan_next, plan_next_toward_frontier
 from synthesist.solutions.cache import SolutionCache
 
 logger = logging.getLogger(__name__)
@@ -51,11 +54,19 @@ class SynthesistBrain:
 
     Args:
         config:  Tunable parameters (seed, budgets, k_coords, …).
+        advisor: Optional ``LocalAdvisor`` instance for injection in tests.
+                 When None (default) a fresh ``LocalAdvisor()`` stub is used.
     """
 
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self,
+        config: Config,
+        advisor: LocalAdvisor | None = None,
+    ) -> None:
         self._cfg = config
         self._rng = random.Random(config.seed)
+        # Advisor: injected for tests; defaults to no-op stub
+        self._advisor: LocalAdvisor = advisor if advisor is not None else LocalAdvisor()
 
         # Per-game world model
         self._action_model = ActionModel()
@@ -177,12 +188,31 @@ class SynthesistBrain:
                     self._record(obs, action)
                     return action
 
-        # ── Step 6: Planning — BFS toward goal-adjacent frontier ────────
+        # ── Step 5.5: Advisor (flag-gated, default OFF) ────────────────
+        if self._cfg.advisor_enabled:
+            advisor_action = self._consult_advisor(obs)
+            if advisor_action is not None:
+                self._record(obs, advisor_action)
+                return advisor_action
+
+        # ── Step 6: Planning A — BFS toward goal-adjacent frontier ──────
         plan_action = plan_next(self._graph, current_hash, obs.available)
         if plan_action is not None and plan_action.name in obs.available:
             logger.debug("Plan action: %s", plan_action.name)
             self._record(obs, plan_action)
             return plan_action
+
+        # ── Step 6.5: Planning B — frontier-directed deepening ──────────
+        frontier_action = plan_next_toward_frontier(
+            self._graph,
+            current_hash,
+            obs.available,
+            action_model=self._action_model,
+        )
+        if frontier_action is not None and frontier_action.name in obs.available:
+            logger.debug("Frontier plan action: %s", frontier_action.name)
+            self._record(obs, frontier_action)
+            return frontier_action
 
         # ── Step 7: Curiosity fallback ──────────────────────────────────
         ranked = rank_actions(
@@ -302,6 +332,41 @@ class SynthesistBrain:
             action_name,
             obs.levels_completed,
         )
+
+    def _consult_advisor(self, obs: Observation) -> Action | None:
+        """Safely consult the LocalAdvisor and validate its proposal.
+
+        Hard safety guarantees:
+        - Any exception from ``advisor.propose`` is caught; brain falls through.
+        - None return from advisor → fall through.
+        - Proposed action name not in ``obs.available`` → log and fall through.
+        - The advisor can NEVER crash the brain or emit an unavailable action.
+
+        Args:
+            obs: Current environment observation.
+
+        Returns:
+            Validated ``Action`` if the advisor proposes one, else None.
+        """
+        try:
+            proposal = self._advisor.propose(obs)
+        except Exception:
+            logger.warning("Advisor raised an exception; falling through", exc_info=True)
+            return None
+
+        if proposal is None:
+            return None
+
+        if proposal.name not in obs.available:
+            logger.warning(
+                "Advisor proposed unavailable action %r (available: %s); falling through",
+                proposal.name,
+                obs.available,
+            )
+            return None
+
+        logger.debug("Advisor proposal accepted: %s", proposal.name)
+        return proposal
 
     def _record(self, obs: Observation, action: Action) -> None:
         """Store obs/action for the next world-model update."""

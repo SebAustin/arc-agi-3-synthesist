@@ -157,3 +157,44 @@ class TransitionGraph:
         for (_, ak), edge in self._edges.items():
             result[ak].add(edge.effect)
         return dict(result)
+
+    def bfs_path_to(self, from_hash: str, target_hash: str) -> list[str] | None:
+        """BFS shortest path from ``from_hash`` to a specific ``target_hash``.
+
+        Args:
+            from_hash:   Hash to start searching from.
+            target_hash: Hash of the destination state.
+
+        Returns:
+            List of action_key strings forming the shortest path, or None if
+            no path exists in the known graph.
+        """
+        return self.bfs(from_hash, lambda h: h == target_hash)
+
+    def tried_actions(self, state_hash: str) -> frozenset[str]:
+        """Return the set of action keys tried from ``state_hash``.
+
+        Args:
+            state_hash: State hash to query.
+
+        Returns:
+            Frozenset of action keys tried from this state (may be empty).
+        """
+        return frozenset(self._tried.get(state_hash, set()))
+
+    def all_edge_effects_for_state(self, state_hash: str) -> list[str]:
+        """Return the list of observed effects for all outgoing edges of a state.
+
+        Args:
+            state_hash: The source state to inspect.
+
+        Returns:
+            List of effect strings for every known outgoing edge.
+        """
+        effects = []
+        tried = self._tried.get(state_hash, set())
+        for ak in tried:
+            edge = self._edges.get((state_hash, ak))
+            if edge is not None:
+                effects.append(edge.effect)
+        return effects

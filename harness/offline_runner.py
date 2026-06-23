@@ -20,7 +20,9 @@ from harness.random_baseline import RandomBaseline
 from harness.sim.mock_env import (
     ComboEnvironment,
     MockEnvironment,
+    MultiRoomEnvironment,
     make_combo_env,
+    make_multiroom_env,
     make_pinpoint_env,
     make_toggle_env,
 )
@@ -57,8 +59,8 @@ socket._real_socket = socket.socket  # type: ignore[attr-defined]
 # Synthesist runner over MockEnvironment / ComboEnvironment
 # ---------------------------------------------------------------------------
 
-# Protocol: both MockEnvironment and ComboEnvironment expose reset()/step()/game_name
-_AnyEnv = MockEnvironment | ComboEnvironment
+# Protocol: all environments expose reset()/step()/game_name
+_AnyEnv = MockEnvironment | ComboEnvironment | MultiRoomEnvironment
 
 
 def _run_synthesist(env: _AnyEnv, max_actions: int = 300) -> dict[str, int | float]:
@@ -123,6 +125,7 @@ _GAME_ENTRIES: list[tuple[str, Any]] = [
     ("toggle", make_toggle_env),
     ("pinpoint", make_pinpoint_env),
     ("combo", make_combo_env),
+    ("multiroom", make_multiroom_env),
 ]
 
 
